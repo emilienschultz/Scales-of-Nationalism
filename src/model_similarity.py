@@ -1,7 +1,7 @@
 """Partition-similarity (average AMI) step run after the gap-statistic selection,
-and the best-fits grid (`best_fits_nmi`, pairwise NMI of the top fits per index
-and the true classes; see its docstring — the conventions below describe
-`partition_similarity`).
+and the best-fits grid (`best_fits_nmi`, pairwise NMI of the best fit of each
+algorithm per index and the true classes; see its docstring — the conventions
+below describe `partition_similarity`).
 
 The comparison table reports the best partition per clustering validity index,
 but says nothing about whether those "best" partitions agree with each other.
@@ -42,7 +42,6 @@ from src.tooling import (
     INDEX_SPEC,
     MAX_NOISE,
     MIN_CLUSTER_SHARE,
-    eligible_fits,
     selected_pools,
 )
 
@@ -230,6 +229,8 @@ INDEX_SHORT = {
     "dunn": "GD43",
 }
 TRUTH_LABEL = "True classes"
+# Order of the algorithms within each index of the best-fits grid.
+ALGO_ORDER = ["kmeans", "AHC", "HDBSCAN", "latent"]
 
 
 _INDEX_FUNCS = {
@@ -240,126 +241,104 @@ _INDEX_FUNCS = {
 }
 
 
-def _rescore_latent(pools, all_models, data_n):
-    """Re-rank `eligible_fits` pools with LCA scored on the standardized data.
-
-    The pipeline computes the validity indices of categorical LCA fits on the
-    raw data it was fitted on, and those of k-means / AHC / HDBSCAN on the
-    standardized data. The values are not on the same scale (raw-data values
-    are typically higher), so a common ranking would favour LCA. Here each
-    latent row's index value is recomputed from its stored labels on
-    `data_n`, the matrix the other algorithms were scored on; the gap
-    selection of the LCA fits themselves is left untouched.
-    """
-    data_n = np.asarray(data_n, dtype=float)
-    cache = {}
-    out = {}
-    for col, _, asc in INDEX_SPEC:
-        pool = pools[col].copy()
-        for i in pool.index[pool["model"] == "latent"]:
-            r = pool.loc[i]
-            key = (str(r["params"]), int(r["n_clust"]), col)
-            if key not in cache:
-                pred = _lookup_labels(all_models, "latent", r["params"], int(r["n_clust"]))
-                cache[key] = float(_INDEX_FUNCS[col](data_n, pred))
-            pool.loc[i, col] = cache[key]
-        out[col] = (
-            pool.dropna(subset=[col])
-            .sort_values(col, ascending=asc, kind="stable")
-            .reset_index(drop=True)
-        )
-    return out
-
-
 def best_fits_nmi(
     all_models,
     candidate_models,
     y_true=None,
-    n_best=4,
     max_noise=MAX_NOISE,
     data_n=None,
     min_share=MIN_CLUSTER_SHARE,
 ):
-    """Pairwise NMI between the `n_best` best fits of each validity index.
+    """Pairwise NMI between the best fit of each algorithm, for each index.
 
-    For every validity index, ranks all eligible fits together, whatever the
-    algorithm (`eligible_fits`: gap-selected k-means / AHC / LCA and HDBSCAN
-    under the `max_noise` cap, the same eligibility as `selected_pools`), and keeps
-    the `n_best` best *distinct partitions*: up to 4 indices x 4 = 16 fits.
-    Many parameter settings converge to the same labeling (up to cluster
-    renumbering) and tie on the index; they count as one fit, represented by
-    the first setting in rank order, with the number of settings merged in
-    `n_configs` and the algorithms that reach it in `algorithms`. Without this the top of every index would be one partition
-    repeated. When `y_true` is given, the true partition is added as a first
-    entry, so the matrix also shows how close each fit is to the ground truth.
+    For every validity index, keeps one fit per algorithm: its best eligible
+    configuration for that index (`selected_pools`, so exactly the solutions
+    of the comparison table: gap-selected k-means / AHC / LCA and HDBSCAN
+    under the `max_noise` cap). Up to 4 indices x 4 algorithms = 16 fits, in
+    the fixed order k-means, AHC, HDBSCAN, LCA within each index; an algorithm
+    without any eligible fit for an index is absent from it. When `y_true` is
+    given, the true partition is added as a first entry, so the matrix also
+    shows how close each fit is to the ground truth.
 
-    Partitions are only merged within an index: the grid is read index by
-    index, so a partition ranked by two indices appears twice (with a pairwise
-    NMI of 1). Conventions as in `partition_similarity`: stored `pred_clust`
-    vectors (no re-fit), noise (-1, in the fits or in `y_true`) counted as one
-    extra cluster. An index with fewer than `n_best` distinct eligible
-    partitions contributes fewer fits.
+    Partitions are never merged: two algorithms reaching the same partition,
+    or an algorithm whose best fit is the same for two indices, appear as
+    separate entries (with a pairwise NMI of 1). Conventions as in
+    `partition_similarity`: stored `pred_clust` vectors (no re-fit), noise
+    (-1, in the fits or in `y_true`) counted as one extra cluster.
 
     NMI (arithmetic normalization, sklearn default) runs from 0 to 1 and,
     unlike the AMI used by `partition_similarity`, is not corrected for
     chance: unrelated partitions score above 0, the more so the more clusters
     they have.
 
-    `data_n` is the standardized data the distance-based models were scored
-    on. When given, LCA fits are ranked on index values recomputed on it from
-    their stored labels (`_rescore_latent`), so the four algorithms compete on
-    the same scale; without it LCA keeps the pipeline values, computed on the
-    raw categorical data and not comparable with the others.
+    `rank` orders the algorithms within an index on its value (1 = the top
+    fit of the index). The pipeline scores categorical LCA fits on the raw
+    data and the other algorithms on the standardized data, and the two are
+    not on the same scale (raw-data values are typically higher). `data_n` is
+    the standardized data the distance-based models were scored on: when
+    given, the `score` of the LCA fit is recomputed on it from its stored
+    labels, so the four algorithms are ranked on one scale. The LCA fit
+    itself is still the one the comparison table shows, chosen on the
+    raw-data values. Without `data_n` LCA keeps its raw-data value and its
+    rank is not meaningful.
 
     Returns
     -------
     dict with keys:
     - 'fits': one row per fit (label, index, index_key, rank, model, params,
-      n_clust, score, noise — the share (%) of points labelled -1 —, n_configs, algorithms, and `nmi_truth` when `y_true` is given, plus
-      `nmi_truth_classes` — the same NMI restricted to the points that have a
-      true class — when `y_true` contains noise points), in grid order;
+      n_clust, score, noise — the share (%) of points labelled -1 —, and
+      `nmi_truth` when `y_true` is given, plus `nmi_truth_classes` — the same
+      NMI restricted to the points that have a true class — when `y_true`
+      contains noise points), in grid order;
     - 'nmi': symmetric DataFrame of pairwise NMIs indexed by the labels, with
       `TRUTH_LABEL` first when `y_true` is given.
     """
-    pools = eligible_fits(
+    dist_by_index, lca_by_index = selected_pools(
         all_models, candidate_models, max_noise=max_noise, min_share=min_share
     )
     if data_n is not None:
-        pools = _rescore_latent(pools, all_models, data_n)
+        data_n = np.asarray(data_n, dtype=float)
 
     fits, preds = [], []
-    for col, index_label, _ in INDEX_SPEC:
-        kept = {}  # canonical partition -> fit entry, in rank order
-        for _, r in pools[col].iterrows():
-            n_clust = int(r["n_clust"])
-            pred = _lookup_labels(all_models, r["model"], r["params"], n_clust)
-            key = _canonical(pred)
-            if key in kept:
-                kept[key]["n_configs"] += 1
-                if ALGO_NAMES[r["model"]] not in kept[key]["algorithms"]:
-                    kept[key]["algorithms"].append(ALGO_NAMES[r["model"]])
+    for col, index_label, asc in INDEX_SPEC:
+        best = pd.concat(
+            [dist_by_index[col], lca_by_index[col].head(1)], ignore_index=True
+        )
+        entries = []
+        for model in ALGO_ORDER:
+            rows = best[best["model"] == model]
+            if rows.empty:
                 continue
-            if len(kept) == n_best:
-                continue  # keep scanning only to complete the `n_configs` counts
-            rank = len(kept) + 1
-            kept[key] = {
-                "label": (
-                    f"{INDEX_SHORT[col]} #{rank} · "
-                    f"{ALGO_NAMES[r['model']]} (n={n_clust})"
-                ),
-                "index": index_label,
-                "index_key": col,
-                "rank": rank,
-                "model": r["model"],
-                "params": r["params"],
-                "n_clust": n_clust,
-                "score": float(r[col]),
-                "noise": 100 * float(np.mean(pred == -1)),
-                "n_configs": 1,
-                "algorithms": [ALGO_NAMES[r["model"]]],
-            }
+            r = rows.iloc[0]
+            n_clust = int(r["n_clust"])
+            pred = _lookup_labels(all_models, model, r["params"], n_clust)
+            score = float(r[col])
+            if model == "latent" and data_n is not None:
+                score = float(_INDEX_FUNCS[col](data_n, pred))
+            entries.append(
+                {
+                    "label": f"{INDEX_SHORT[col]} · {ALGO_NAMES[model]} (n={n_clust})",
+                    "index": index_label,
+                    "index_key": col,
+                    "model": model,
+                    "params": r["params"],
+                    "n_clust": n_clust,
+                    "score": score,
+                    "noise": 100 * float(np.mean(pred == -1)),
+                }
+            )
             preds.append(pred)
-        fits.extend(kept.values())
+        # Rank of each algorithm within the index (1 = best, undefined last).
+        order = sorted(
+            range(len(entries)),
+            key=lambda i: (
+                np.isnan(entries[i]["score"]),
+                entries[i]["score"] if asc else -entries[i]["score"],
+            ),
+        )
+        for rank, i in enumerate(order, start=1):
+            entries[i]["rank"] = rank
+        fits.extend(entries)
 
     names = [f["label"] for f in fits]
     if y_true is not None:
@@ -375,7 +354,7 @@ def best_fits_nmi(
         fits,
         columns=[
             "label", "index", "index_key", "rank", "model", "params",
-            "n_clust", "score", "noise", "n_configs", "algorithms",
+            "n_clust", "score", "noise",
         ],
     )
     if y_true is not None:

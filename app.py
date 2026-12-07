@@ -19,10 +19,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import streamlit as st
-
-from process_dataset import process_dataset
 from sklearn.preprocessing import StandardScaler
 
+from process_dataset import process_dataset
 from src.app_viz import nmi_heatmap, pca_scatter, refit_labels
 from src.data_gen import SimConfig, generate_clusters
 from src.model_select import select_candidates
@@ -210,24 +209,47 @@ st.caption(
 )
 
 defaults = SimConfig()
+# Levels of the "Answer noise" slider (those of the benchmark sweep and a few more).
+ANSWER_NOISE_LEVELS = [
+    0.0, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05,
+    0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8,
+]
 
 with st.sidebar:
     st.header("Cluster scenario")
     n_samples = st.number_input("Samples", 50, 5000, defaults.n_samples, step=10)
-    n_features = st.number_input("Features", 2, 100, defaults.n_features, step=1)
     n_classes = st.number_input("True classes", 2, 12, defaults.n_classes, step=1)
+    # The three kinds of features are entered separately and the total is
+    # their sum, so the split can never exceed the number of features.
     n_informative = st.number_input(
-        "Informative features", 1, 50, defaults.n_informative, step=1
+        "Informative features", 1, 100, defaults.n_informative, step=1,
+        help="Features that carry the class structure.",
     )
     n_redundant = st.number_input(
-        "Redundant features", 0, 50, defaults.n_redundant, step=1
+        "Redundant features", 0, 100, defaults.n_redundant, step=1,
+        help="Linear combinations of the informative features: they repeat "
+        "the class structure without adding any.",
     )
+    n_noise_features = st.number_input(
+        "Non-informative features", 0, 100,
+        defaults.n_features - defaults.n_informative - defaults.n_redundant,
+        step=1,
+        help="Random features, unrelated to the classes.",
+    )
+    n_features = n_informative + n_redundant + n_noise_features
+    st.caption(
+        f"Total: **{n_features} features** = {n_informative} informative "
+        f"+ {n_redundant} redundant + {n_noise_features} non-informative"
+    )
+    if n_features < 2:
+        st.error("At least 2 features are needed.")
     n_clusters_per_class = st.number_input(
         "Clusters per class", 1, 5, defaults.n_clusters_per_class, step=1
     )
     class_sep = st.slider("Class separation", 0.1, 10.0, defaults.class_sep, step=0.1)
     # flip_y is not exposed: it only relabels points (features unchanged), so
-    # the clustering problem is identical — contamination is the real knob.
+    # the clustering problem is identical — the two noise options below
+    # (random points, answer noise) change the features themselves.
     noise_prop = st.slider(
         "Random points proportion",
         0.0, 0.5, defaults.noise_prop, step=0.05,
@@ -235,11 +257,25 @@ with st.sidebar:
         "(no true class, shown as noise in the ground-truth plot).",
     )
     likert = st.checkbox("Bin to Likert {1..5}", value=defaults.likert)
+    # Uneven levels: fine steps at the low end, where the degradation happens
+    # (0.001 = one answer in a thousand), coarse ones up to 0.8.
+    answer_noise = st.select_slider(
+        "Answer noise",
+        options=ANSWER_NOISE_LEVELS, value=defaults.answer_noise,
+        disabled=not likert,
+        help="Probability that each answer (one item of one respondent) is "
+        "replaced by one of the four other Likert values, drawn uniformly. "
+        "Every respondent keeps its true class; at 0.8 the answers no longer "
+        "depend on it. Needs the Likert binning.",
+    )
     random_state = st.number_input(
         "Random seed", 0, 9999, defaults.random_state, step=1
     )
 
-    run_clicked = st.button("▶ Run treatment", type="primary", use_container_width=True)
+    run_clicked = st.button(
+        "▶ Run treatment", type="primary", use_container_width=True,
+        disabled=n_features < 2,
+    )
 
     st.header("Selection of best solutions")
     # Display-time setting: it filters the stored fits, so it is not part of
@@ -278,6 +314,9 @@ data_cfg = dict(
     random_state=int(random_state),
     likert=bool(likert),
 )
+# Left out at 0, so the runs cached before the option keep their key.
+if likert and answer_noise > 0:
+    data_cfg["answer_noise"] = float(answer_noise)
 
 
 # --------------------------- run / load ---------------------------
@@ -313,7 +352,8 @@ with st.sidebar:
             f"{r['data_cfg']['n_classes']} cls · "
             f"{r['data_cfg']['n_samples']}×{r['data_cfg']['n_features']} · "
             f"sep={r['data_cfg']['class_sep']} · "
-            f"rnd={r['data_cfg'].get('noise_prop', 0.0)} · [{r['key']}]": r["key"]
+            f"rnd={r['data_cfg'].get('noise_prop', 0.0)} · "
+            f"ans={r['data_cfg'].get('answer_noise', 0.0)} · [{r['key']}]": r["key"]
             for r in runs
         }
         pick = st.selectbox("Reload a run", ["—"] + list(labels.keys()))
@@ -509,12 +549,12 @@ with tab_similarity:
     )
 
 with tab_truth:
-    st.subheader("Four best fits per validity index vs true classes (NMI)")
-    # Computed from the stored label vectors (cheap, no re-fit), with the same
-    # eligibility rule as the table and the dropdown (`eligible_fits`).
+    st.subheader("Best fit of each algorithm per validity index vs true classes (NMI)")
+    # Computed from the stored label vectors (cheap, no re-fit), on the same
+    # solutions as the table and the dropdown (`selected_pools`).
     if "pred_clust" in all_models.columns:
         # Standardized data, as the pipeline builds it for the distance-based
-        # models: LCA is re-scored on it so all algorithms rank on one scale.
+        # models: the LCA fit is re-scored on it so all algorithms rank on one scale.
         data_n = StandardScaler().fit_transform(df) if PIPE_CFG["standardize"] else df
         grid = best_fits_nmi(
             all_models,
@@ -548,11 +588,10 @@ with tab_truth:
                     {"kmeans": "K-means", "AHC": "AHC", "HDBSCAN": "HDBSCAN", "latent": "LCA"}
                 ),
                 params=fits["params"].astype(str),
-                algorithms=fits["algorithms"].str.join(", "),
             )[
-                ["index", "rank", "model", "n_clust", "noise", "score"]
+                ["index", "model", "rank", "n_clust", "noise", "score"]
                 + [c for c in ["nmi_truth", "nmi_truth_classes"] if c in fits.columns]
-                + ["n_configs", "algorithms", "params"]
+                + ["params"]
             ]
             .sort_values(
                 "nmi_truth" if "nmi_truth" in fits.columns else "index",
@@ -562,9 +601,7 @@ with tab_truth:
             .rename(
                 columns={
                     "index": "Validity index",
-                    "rank": "Rank",
-                    "n_configs": "Settings giving this partition",
-                    "algorithms": "Reached by",
+                    "rank": "Rank within index",
                     "model": "Algorithm",
                     "n_clust": "Clusters Nb",
                     "score": "Index score",
@@ -581,11 +618,11 @@ with tab_truth:
             st.dataframe(grid["nmi"].round(3), use_container_width=True)
 
     st.caption(
-        "For each validity index, the four best distinct partitions across "
-        "all algorithms (gap-selected k-means / AHC / LCA; HDBSCAN with at "
+        "For each validity index, the best fit of each algorithm (the solutions "
+        "of the comparison table: gap-selected k-means / AHC / LCA; HDBSCAN with at "
         f"most {max_noise}% noise), compared with each other and with the true classes. "
-        "Parameter settings that give the same partition count as one fit "
-        "(best-ranked setting shown, 'Reached by' lists the algorithms). For this ranking the LCA index values are recomputed on the "
+        "'Rank within index' orders the four algorithms on the index value "
+        "(1 = top fit of the index); for it the LCA index value is recomputed on the "
         "standardized data, like the other algorithms (the comparison table keeps "
         "the raw-data values). 'Noise (%)' is the share of the sample a fit leaves "
         "unclassified: the index score only describes the remaining points. NMI runs from 0 to 1 (1 = identical) and is not corrected for chance, "
@@ -594,6 +631,7 @@ with tab_truth:
         "random points of the scenario) count as their own cluster, so with "
         "random points k-means / AHC / LCA cannot reach 1 against the true "
         "classes: the 'NMI without random points' column scores the same fits "
-        "on the points that have a true class. A partition ranked by several "
-        "indices appears once per index."
+        "on the points that have a true class. Identical partitions are not "
+        "merged: two algorithms reaching the same partition, or an algorithm "
+        "whose best fit is the same for several indices, appear once each."
     )

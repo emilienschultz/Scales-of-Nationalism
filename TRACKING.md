@@ -2,6 +2,22 @@
 
 Log of the changes made to this project, newest first. Entries are added with the `/track` skill.
 
+## 2026-12-07 19:06 — Best fit per algorithm, answer noise, 15% HDBSCAN cap
+
+Summary: The best-fits grid now holds, for each validity index, the best fit of each algorithm (the solutions of the comparison table) instead of the four best partitions across all algorithms. HDBSCAN fits with more than 15% noise (50% before) are no longer eligible as best solutions. In the benchmark, noise is now response error (each answer replaced with a given probability by another Likert value, every respondent keeping its true class) instead of random points, and the agreement of the best fits with the true classes is exported and plotted.
+
+- `src/model_similarity.py`: `best_fits_nmi` built on `selected_pools` (one fit per algorithm and index; `rank` within the index, LCA re-scored on the standardized data for the rank only); `n_best`, `n_configs`, `algorithms` and `_rescore_latent` removed
+- `src/tooling.py`: `MAX_NOISE = 15`; `eligible_fits` removed
+- `src/data_gen.py`: `answer_noise` option (uniform replacement, applied after the Likert binning)
+- `benchmark.py`: exports `best_fits.csv` (`best_fit_rows`); new `answer` sweep (0 to 0.8, dense below 0.1); the random-points sweep only runs with `--sweep random`; `SUMMARY_VERSION = 7`
+- `plot_benchmark.py`: default NMI view (mean over the algorithms per index, top fit of each index, all fits) with a number-of-clusters panel under each chart; one column per sweep found in the csv; levels evenly spaced in every view
+- `app.py`: best-fits tab follows the new grid; features entered as informative / redundant / non-informative, the total being their sum; "Answer noise" slider from 0.001 (tested headlessly, not in the browser)
+- `CLAUDE.md`: documentation updated
+
+Impact: no re-fit of the cached runs (app and benchmark keep their keys); benchmark summaries are recomputed from the stored labels at the next `python benchmark.py`, and tables and plots change with the new grid and cap (HDBSCAN has no eligible fit in some scenarios, so their means cover three algorithms). The answer-noise scenarios have to be run: in progress when this entry was written, the csv files and `benchmark_nmi.png` only covering levels 0 to 0.3.
+
+Commit: `a832dd0` (+ uncommitted changes)
+
 ## 2026-11-20 10:42 — New gap selection rule after the artifact review
 
 Summary: Review of the synthetic-data chain for artifacts, followed by three fixes to the gap selection. A k is now selected only if its gap beats the uniform null (gap > s) and no cluster holds less than 1% of the sample; among those, the smallest k within one s of the highest gap replaces the first-local-maximum rule, which stopped at k=2. Partitions isolating one outlier (829 / 1) no longer win Davies-Bouldin and Dunn. The default scenario is now 23 informative features, no redundant ones.

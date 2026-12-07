@@ -2,7 +2,8 @@
 
 `SimConfig` holds one scenario's parameters (defaults match the `replic_830`
 baseline) and `generate_clusters` wraps `sklearn.datasets.make_classification`,
-optionally binning the output to a {1..5} Likert scale. Extracted from
+optionally binning the output to a {1..5} Likert scale and adding noise
+(uniform random points, or answers replaced by another value). Extracted from
 `Generate_clusters.ipynb`.
 """
 
@@ -41,12 +42,21 @@ class SimConfig:
     noise_prop: float = 0.0         # proportion of the n_samples replaced by
                                     # uniform random points over the feature
                                     # range (no true class: y_true = -1)
+    answer_noise: float = 0.0       # probability that each answer (one item of
+                                    # one respondent) is replaced by one of the
+                                    # four other Likert values, drawn uniformly
+                                    # (response error: every respondent keeps
+                                    # its true class). At 0.8 the answers no
+                                    # longer depend on the class. Needs likert.
     random_state: int = 0
     likert: bool = True             # set True to bin to {1..5}
 
 
 def generate_clusters(cfg):
     """Generate one scenario from `cfg`, returning `(df, y_true)`."""
+    if cfg.answer_noise > 0 and not cfg.likert:
+        raise ValueError("answer_noise applies to Likert answers: set likert=True")
+
     # Class balance: None -> equal sizes; otherwise normalise the given
     # proportions / counts to weights that sum to 1 (as make_classification
     # expects). Length must match n_classes.
@@ -94,5 +104,14 @@ def generate_clusters(cfg):
         col_max = X.max(axis=0)
         scaled = (X - col_min) / np.where(col_max - col_min == 0, 1, col_max - col_min)
         X = np.clip(np.round(scaled * 4) + 1, 1, 5).astype(int)
+    if cfg.answer_noise > 0:
+        # Own random stream, so the answers changed do not depend on the
+        # random-points draw. With one seed the changed answers are nested
+        # across noise levels: an answer replaced at 0.2 is replaced, by the
+        # same value, at every higher level.
+        rng = np.random.default_rng([cfg.random_state, 1])
+        changed = rng.random(X.shape) < cfg.answer_noise
+        shift = rng.integers(1, 5, size=X.shape)  # 1..4: always another value
+        X = np.where(changed, (X - 1 + shift) % 5 + 1, X)
     df = pd.DataFrame(X, columns=[f"V{i + 1}" for i in range(cfg.n_features)])
     return df, y_true

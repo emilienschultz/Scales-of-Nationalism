@@ -57,7 +57,7 @@ def _ranked(sub, col, asc, by=("model", "n_clust")):
 # eligible as "best" solutions: the CVIs only score the clustered points, so a
 # handful of tight points next to an almost-all-noise sample would otherwise
 # outrank partitions of the whole sample.
-MAX_NOISE = 50
+MAX_NOISE = 15
 
 
 # A cluster holding less than this share of the sample does not count as a
@@ -94,35 +94,6 @@ def _eligible(all_models, candidate_models, col, max_noise, min_share):
     return gap_sel, hdbscan
 
 
-def eligible_fits(
-    all_models, candidate_models, max_noise=MAX_NOISE, min_share=MIN_CLUSTER_SHARE
-):
-    """Every eligible fit per index, all algorithms together, ranked best-first.
-
-    Same eligibility as `selected_pools` (gap-selected k-means / AHC / LCA,
-    HDBSCAN under the noise cap) but without the one-row-per-algorithm
-    deduplication and with LCA in the same ranking: the pool to use for a
-    "top N across all algorithms" selection. Ties keep the pool order
-    (k-means / AHC / LCA candidates first, then HDBSCAN).
-
-    Returns
-    -------
-    dict mapping a CVI column name to a ranked DataFrame.
-    """
-    out = {}
-    for col, _, asc in INDEX_SPEC:
-        gap_sel, hdbscan = _eligible(
-            all_models, candidate_models, col, max_noise, min_share
-        )
-        out[col] = (
-            pd.concat([gap_sel, hdbscan], ignore_index=True)
-            .dropna(subset=[col])
-            .sort_values(col, ascending=asc, kind="stable")
-            .reset_index(drop=True)
-        )
-    return out
-
-
 def selected_pools(
     all_models, candidate_models, max_noise=MAX_NOISE, min_share=MIN_CLUSTER_SHARE
 ):
@@ -130,8 +101,9 @@ def selected_pools(
 
     Which solutions count as "best": shared by `model_comparison_table`
     (display), the app's solution picker and `partition_similarity` so they
-    never diverge. The eligibility rule itself lives in `_eligible`, also used
-    by `eligible_fits`. For each validity index it returns:
+    never diverge; the best-fits grid (`model_similarity.best_fits_nmi`) is
+    built on it too. The eligibility rule itself lives in `_eligible`. For
+    each validity index it returns:
 
     - the **distance** pool: gap-statistic-selected k-means / AHC
       (`candidate_models` rows flagged `<index>_gap == 1`) plus all HDBSCAN rows

@@ -1,12 +1,20 @@
 """Benchmark: stability of the best clustering solution under degradation.
 
-Two sweeps over synthetic scenarios (4 true classes, 23 features, all
+Sweeps over synthetic scenarios (4 true classes, 23 features, all
 informative), reusing `process_dataset` for the full robustness pipeline:
 
 - **separation**: class_sep degrades from easy to (almost) no structure, with
-  no contamination;
-- **random**: the proportion of points replaced by uniform background noise
-  (no true class, y_true = -1) grows from 0 to 0.5 at the baseline separation.
+  no noise;
+- **answer**: response error at the baseline separation. Each answer (one
+  item of one respondent) is replaced with a probability growing from 0 to
+  0.8 by one of the four other Likert values, drawn uniformly. Every
+  respondent keeps its true class; at 0.8 the answers no longer depend on it.
+  The grid is dense below 0.1 (from 0.001), where the degradation happens.
+- **random** (not run by default, `--sweep random`): the proportion of points
+  replaced by uniform background noise (no true class, y_true = -1) grows
+  from 0 to 0.5 at the baseline separation. It was the noise sweep before the
+  answer one: respondents without any class are a less coherent model of
+  survey noise than response error.
   (An earlier flip_y sweep was dropped: make_classification's flip_y only
   reassigns labels, the features are untouched, so clustering never sees it.)
 
@@ -18,21 +26,28 @@ identified clusters is counted **excluding singleton clusters** (< 2 members)
 and HDBSCAN noise. The question: is the recovered k stable near the baseline,
 and where does it diverge as structure degrades?
 
+A second table follows the agreement with the true classes: for each scenario
+and each validity index, the best fit of each algorithm (`best_fits_nmi`, the
+app's "Best fits vs true classes" tab; up to 4 x 4 = 16 fits per scenario) and
+their NMI with the true classes (`best_fit_rows`).
+
 Every scenario run is pickled to `--out-dir` keyed by its config hash (n_jobs
-excluded), so re-runs are free and partial sweeps can be resumed. A flat
-`summary.csv` is (re)built from all cached runs at the end of every invocation.
+excluded), so re-runs are free and partial sweeps can be resumed. Two flat
+files are (re)built from all cached runs at the end of every invocation:
+`summary.csv` (best solution per index and algorithm) and `best_fits.csv`
+(the best-fits grid).
 
 Usage
 -----
     python benchmark.py --list                     # show the scenario grid
     python benchmark.py --n-jobs 16                # run everything locally
     python benchmark.py --task-id 3                # run scenario 3 only
-    python benchmark.py --summarize-only           # rebuild summary.csv
+    python benchmark.py --summarize-only           # rebuild the two csv files
 
 HPC (SLURM job array, one scenario per task — n tasks = `--list` count):
 
     #!/bin/bash
-    #SBATCH --array=0-20
+    #SBATCH --array=0-24
     #SBATCH --cpus-per-task=16
     #SBATCH --mem=8G
     export OMP_NUM_THREADS=1     # joblib workers own the parallelism
@@ -44,7 +59,8 @@ $SLURM_CPUS_PER_TASK automatically, so the two flags can be omitted.)
 Then aggregate and plot:
 
     python benchmark.py --summarize-only
-    python plot_benchmark.py
+    python plot_benchmark.py                       # NMI with the true classes
+    python plot_benchmark.py --view best           # clusters identified
 """
 
 import argparse
@@ -58,11 +74,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from sklearn.metrics import adjusted_rand_score
+from sklearn.preprocessing import StandardScaler
 
 from process_dataset import process_dataset
 from src.app_viz import refit_labels
 from src.data_gen import SimConfig, generate_clusters
 from src.model_select import select_candidates
+from src.model_similarity import best_fits_nmi
 from src.tooling import INDEX_SPEC, selected_pools
 
 # --------------------------- scenario grid ---------------------------
@@ -83,38 +101,51 @@ BASE_DATA_CFG = dict(
     likert=True,
 )
 
-# Sweep 1: separation degrades, no contamination.
+# Sweep 1: separation degrades, no noise.
 SEP_GRID = [10, 7, 5.0, 4.0, 3.0, 2.5, 2.0, 1.5, 1.0, 0.75, 0.5, 0.25, 0.1]
-# Sweep 2: proportion of uniform random points grows at the baseline separation.
+# Sweep 2: probability that an answer is replaced by another value, at the
+# baseline separation. Dense at the low end, where the degradation happens
+# and where real response error lies (uniform replacement is harsher than
+# real error, mostly a move to a neighbouring category); 0.5 and 0.8 (answers
+# independent of the class) are stress levels.
+ANSWER_GRID = [0.0, 0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5, 0.8]
+# Optional sweep: proportion of uniform random points at the baseline separation.
 RANDOM_GRID = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5]
+# Sweeps of a default run (`--sweep all`); the others are run on request.
+DEFAULT_SWEEPS = ("separation", "answer")
 BASE_SEP = 5.0
 
 # Clusters smaller than this do not count as "identified".
 MIN_CLUSTER_SIZE = 2
 
 
-def build_scenarios(seeds):
-    """Full scenario list: one dict per (sweep point, seed)."""
-    scenarios = []
-    for seed in seeds:
-        for sep in SEP_GRID:
-            scenarios.append(
-                dict(sweep="separation", class_sep=sep, noise_prop=0.0, seed=seed)
-            )
-        for prop in RANDOM_GRID:
-            scenarios.append(
-                dict(sweep="random", class_sep=BASE_SEP, noise_prop=prop, seed=seed)
-            )
-    return scenarios
+def build_scenarios(seeds, sweeps=DEFAULT_SWEEPS):
+    """Scenario list of `sweeps`: one dict per (sweep point, seed)."""
+    grids = {
+        "separation": [dict(class_sep=sep) for sep in SEP_GRID],
+        "answer": [dict(answer_noise=p) for p in ANSWER_GRID],
+        "random": [dict(noise_prop=prop) for prop in RANDOM_GRID],
+    }
+    base = dict(class_sep=BASE_SEP, noise_prop=0.0, answer_noise=0.0)
+    return [
+        dict(base, sweep=sweep, seed=seed, **point)
+        for seed in seeds
+        for sweep in sweeps
+        for point in grids[sweep]
+    ]
 
 
 def scenario_data_cfg(scn):
-    return dict(
+    cfg = dict(
         BASE_DATA_CFG,
         class_sep=scn["class_sep"],
         noise_prop=scn["noise_prop"],
         random_state=scn["seed"],
     )
+    # Left out at 0, so the runs cached before the option keep their key.
+    if scn["answer_noise"] > 0:
+        cfg["answer_noise"] = scn["answer_noise"]
+    return cfg
 
 
 def make_pipe_cfg(args):
@@ -175,7 +206,7 @@ def solution_labels(df, all_models, row, pipe_cfg):
 # Bump when the summary schema or logic changes: cached payloads carry their
 # version, and stale summaries are recomputed from the stored labels (cheap —
 # no refit) instead of being silently reused.
-SUMMARY_VERSION = 4
+SUMMARY_VERSION = 7
 
 
 def summarize_run(df, y_true, result, pipe_cfg):
@@ -229,12 +260,57 @@ def summarize_run(df, y_true, result, pipe_cfg):
     return rows
 
 
+def best_fit_rows(df, y_true, result, pipe_cfg):
+    """One row per fit of the best-fits grid, with its NMI with the true classes.
+
+    The grid is the one of the app's "Best fits vs true classes" tab
+    (`best_fits_nmi`): for each validity index, the best fit of each
+    algorithm (gap-selected k-means / AHC / LCA, HDBSCAN under the default
+    noise cap) — the fits of `summarize_run`. Up to 4 x 4 rows; an algorithm
+    without any eligible fit for an index gives none. `rank` orders the
+    algorithms within the index on its value, LCA re-scored on the
+    standardized data so the four are on one scale; it starts at 1 (the top
+    fit of the index), unlike `summarize_run`.
+
+    Two NMI columns: `nmi_truth` on the whole sample, the random points of
+    the scenario (y_true = -1) counting as one extra true class, and
+    `nmi_truth_classes` on the points that have a true class (equal to
+    `nmi_truth` when the scenario has no random points).
+    """
+    all_models = result["all_models"]
+    if "pred_clust" not in all_models.columns:
+        return []  # cached before the partitions were stored: nothing to compare
+    candidates = select_candidates(all_models, result["gap_values"])
+    # Standardized data, as the pipeline builds it for the distance-based models.
+    data_n = StandardScaler().fit_transform(df) if pipe_cfg["standardize"] else df
+    fits = best_fits_nmi(all_models, candidates, y_true=y_true, data_n=data_n)["fits"]
+    if "nmi_truth_classes" not in fits.columns:
+        fits["nmi_truth_classes"] = fits["nmi_truth"]
+    return [
+        dict(
+            index=r["index_key"],
+            index_label=r["index"],
+            rank=int(r["rank"]),
+            model=r["model"],
+            params=str(r["params"]),
+            n_clust=int(r["n_clust"]),
+            score=float(r["score"]),
+            noise=float(r["noise"]),
+            nmi_truth=float(r["nmi_truth"]),
+            nmi_truth_classes=float(r["nmi_truth_classes"]),
+        )
+        for _, r in fits.iterrows()
+    ]
+
+
 def ensure_summary(payload, path):
-    """Recompute and persist the payload's summary if its version is stale."""
+    """Recompute and persist the payload's summaries if their version is stale."""
     if payload.get("summary_version") != SUMMARY_VERSION:
-        payload["summary"] = summarize_run(
+        args = (
             payload["df"], payload["y_true"], payload["result"], payload["pipe_cfg"]
         )
+        payload["summary"] = summarize_run(*args)
+        payload["best_fits"] = best_fit_rows(*args)
         payload["summary_version"] = SUMMARY_VERSION
         with open(path, "wb") as fh:
             pickle.dump(payload, fh)
@@ -269,6 +345,7 @@ def run_scenario(scn, pipe_cfg, out_dir, n_jobs):
         y_true=y_true,
         result=result,
         summary=summarize_run(df, y_true, result, pipe_cfg),
+        best_fits=best_fit_rows(df, y_true, result, pipe_cfg),
         summary_version=SUMMARY_VERSION,
         timestamp=time.time(),
     )
@@ -279,13 +356,15 @@ def run_scenario(scn, pipe_cfg, out_dir, n_jobs):
 
 
 def build_summary(scenarios, pipe_cfg, out_dir):
-    """Aggregate the cached summaries of `scenarios` into one flat frame.
+    """Aggregate the cached summaries of `scenarios` into two flat frames.
 
-    Scenarios whose cache file is missing are skipped (useful while a job
-    array is still filling the cache). A scenario shared by both sweeps
-    (sep=5, flip=0) contributes one row per sweep.
+    Returns `(summary, best_fits)`: the rows of `summarize_run` and those of
+    `best_fit_rows`, each with the scenario columns in front. Scenarios whose
+    cache file is missing are skipped (useful while a job array is still
+    filling the cache). A scenario shared by several sweeps (sep=5, no noise
+    points) contributes its rows once per sweep.
     """
-    rows, missing = [], 0
+    rows, fit_rows, missing = [], [], 0
     for scn in scenarios:
         data_cfg = scenario_data_cfg(scn)
         path = out_dir / f"{config_key(data_cfg, pipe_cfg)}.pkl"
@@ -297,9 +376,11 @@ def build_summary(scenarios, pipe_cfg, out_dir):
         payload = ensure_summary(payload, path)
         for row in payload["summary"]:
             rows.append(dict(scn, key=payload["key"], **row))
+        for row in payload["best_fits"]:
+            fit_rows.append(dict(scn, key=payload["key"], **row))
     if missing:
         print(f"[summary] {missing}/{len(scenarios)} scenarios not computed yet")
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows), pd.DataFrame(fit_rows)
 
 
 # --------------------------- CLI ---------------------------
@@ -307,7 +388,10 @@ def build_summary(scenarios, pipe_cfg, out_dir):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--sweep", choices=["separation", "random", "all"], default="all")
+    ap.add_argument(
+        "--sweep", choices=["separation", "answer", "random", "all"], default="all",
+        help="all = separation + answer; the random-points sweep is run on request.",
+    )
     ap.add_argument(
         "--task-id",
         type=int,
@@ -334,13 +418,14 @@ def main():
     ap.add_argument(
         "--summarize-only",
         action="store_true",
-        help="Rebuild summary.csv from cached runs without computing anything.",
+        help="Rebuild summary.csv and best_fits.csv from cached runs without "
+        "computing anything.",
     )
     args = ap.parse_args()
 
-    scenarios = build_scenarios(args.seeds)
-    if args.sweep != "all":
-        scenarios = [s for s in scenarios if s["sweep"] == args.sweep]
+    scenarios = build_scenarios(
+        args.seeds, DEFAULT_SWEEPS if args.sweep == "all" else (args.sweep,)
+    )
     pipe_cfg = make_pipe_cfg(args)
 
     if args.list:
@@ -357,13 +442,14 @@ def main():
         for scn in todo:
             run_scenario(scn, pipe_cfg, args.out_dir, args.n_jobs)
 
-    summary = build_summary(scenarios, pipe_cfg, args.out_dir)
+    summary, best_fits = build_summary(scenarios, pipe_cfg, args.out_dir)
     if summary.empty:
         print("[summary] nothing cached yet — summary.csv not written")
         return
-    out_csv = args.out_dir / "summary.csv"
-    summary.to_csv(out_csv, index=False)
-    print(f"[summary] {len(summary)} rows -> {out_csv}")
+    for name, frame in [("summary", summary), ("best_fits", best_fits)]:
+        out_csv = args.out_dir / f"{name}.csv"
+        frame.to_csv(out_csv, index=False)
+        print(f"[summary] {len(frame)} rows -> {out_csv}")
 
 
 if __name__ == "__main__":
