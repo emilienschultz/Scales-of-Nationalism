@@ -2,8 +2,9 @@
 
 Three views, each a grid of charts with one column per sweep found in the csv
 (separation, easy -> no structure; answer noise, the probability that an
-answer is replaced by another value; and, when it was run, the random-points
-sweep):
+answer is replaced by another value; redundant features added to the
+informative ones; random features added to them; and, when it was run, the
+random-points sweep):
 
 - `--view nmi` (default), from `best_fits.csv`: agreement with the true
   classes of the best-fits grid (for each validity index, the best fit of
@@ -115,6 +116,12 @@ SWEEPS = [
     ("answer", "answer_noise",
      "Probability that an answer is replaced by another value", False,
      "Answer-noise sweep (class_sep = {sep})"),
+    ("redundant", "n_redundant",
+     "Redundant features added to the informative ones", False,
+     "Redundant-features sweep (class_sep = {sep})"),
+    ("uninformative", "n_uninformative",
+     "Random features added to the informative ones", False,
+     "Uninformative-features sweep (class_sep = {sep})"),
     ("random", "noise_prop", "Proportion of uniform random points", False,
      "Random-points sweep (class_sep = {sep})"),
 ]
@@ -330,7 +337,8 @@ def plot_nmi(df, metric, out):
     # index, so their means cover fewer fits.
     n_full = len(MODELS) * len(INDEXES)
     sizes = df.groupby(
-        ["sweep", "class_sep", "noise_prop", "answer_noise", "seed"]
+        ["sweep", "class_sep", "noise_prop", "answer_noise", "n_redundant",
+         "n_uninformative", "seed"]
     ).size()
     short = sizes[sizes < n_full]
     if len(short):
@@ -372,8 +380,10 @@ def main():
         ap.error(f"{summary} not found: run `python benchmark.py --summarize-only`")
 
     df = pd.read_csv(summary)
-    if "answer_noise" not in df.columns:  # csv written before the answer sweep
-        df["answer_noise"] = 0.0
+    # csv written before the answer / added-features sweeps
+    for col in ("answer_noise", "n_redundant", "n_uninformative"):
+        if col not in df.columns:
+            df[col] = 0
     if args.view == "nmi":
         plot_nmi(df, metric, args.out)
         return

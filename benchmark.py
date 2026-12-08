@@ -1,7 +1,7 @@
 """Benchmark: stability of the best clustering solution under degradation.
 
-Sweeps over synthetic scenarios (4 true classes, 23 features, all
-informative), reusing `process_dataset` for the full robustness pipeline:
+Sweeps over synthetic scenarios (4 true classes, 23 informative features),
+reusing `process_dataset` for the full robustness pipeline:
 
 - **separation**: class_sep degrades from easy to (almost) no structure, with
   no noise;
@@ -10,6 +10,15 @@ informative), reusing `process_dataset` for the full robustness pipeline:
   0.8 by one of the four other Likert values, drawn uniformly. Every
   respondent keeps its true class; at 0.8 the answers no longer depend on it.
   The grid is dense below 0.1 (from 0.001), where the degradation happens.
+- **redundant**: 0 to 8 redundant features (random linear combinations of
+  the informative ones) are added to the 23 informative features, at the
+  baseline separation. They repeat the class structure without adding any,
+  and they are correlated with the other items within a class. The
+  informative features are the same draw at every level (only the added
+  columns change), so the levels differ by the redundant features alone.
+- **uninformative**: 0 to 8 features drawn at random, unrelated to the
+  classes, are added the same way. They carry no class structure: each one
+  adds distance between respondents that has nothing to do with the classes.
 - **random** (not run by default, `--sweep random`): the proportion of points
   replaced by uniform background noise (no true class, y_true = -1) grows
   from 0 to 0.5 at the baseline separation. It was the noise sweep before the
@@ -47,7 +56,7 @@ Usage
 HPC (SLURM job array, one scenario per task — n tasks = `--list` count):
 
     #!/bin/bash
-    #SBATCH --array=0-24
+    #SBATCH --array=0-42
     #SBATCH --cpus-per-task=16
     #SBATCH --mem=8G
     export OMP_NUM_THREADS=1     # joblib workers own the parallelism
@@ -85,8 +94,9 @@ from src.tooling import INDEX_SPEC, selected_pools
 
 # --------------------------- scenario grid ---------------------------
 
-# Fixed data design requested for this benchmark: 4 true classes, 23 features,
-# all informative (no redundant columns), Likert-binned like the replic_830 app.
+# Fixed data design requested for this benchmark: 4 true classes, 23
+# informative features, Likert-binned like the replic_830 app. The redundant
+# and uninformative sweeps add columns to these 23 (`scenario_data_cfg`).
 # flip_y stays at 0 everywhere: it only relabels points, the features (and so
 # the clustering problem) are unchanged.
 BASE_DATA_CFG = dict(
@@ -109,10 +119,16 @@ SEP_GRID = [10, 7, 5.0, 4.0, 3.0, 2.5, 2.0, 1.5, 1.0, 0.75, 0.5, 0.25, 0.1]
 # real error, mostly a move to a neighbouring category); 0.5 and 0.8 (answers
 # independent of the class) are stress levels.
 ANSWER_GRID = [0.0, 0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5, 0.8]
+# Sweep 3: redundant features (linear combinations of the informative ones)
+# added to the 23 informative features, at the baseline separation.
+REDUNDANT_GRID = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+# Sweep 4: features drawn at random, unrelated to the classes, added the
+# same way.
+UNINFORMATIVE_GRID = [0, 1, 2, 3, 4, 5, 6, 7, 8]
 # Optional sweep: proportion of uniform random points at the baseline separation.
 RANDOM_GRID = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5]
 # Sweeps of a default run (`--sweep all`); the others are run on request.
-DEFAULT_SWEEPS = ("separation", "answer")
+DEFAULT_SWEEPS = ("separation", "answer", "redundant", "uninformative")
 BASE_SEP = 5.0
 
 # Clusters smaller than this do not count as "identified".
@@ -124,9 +140,14 @@ def build_scenarios(seeds, sweeps=DEFAULT_SWEEPS):
     grids = {
         "separation": [dict(class_sep=sep) for sep in SEP_GRID],
         "answer": [dict(answer_noise=p) for p in ANSWER_GRID],
+        "redundant": [dict(n_redundant=n) for n in REDUNDANT_GRID],
+        "uninformative": [dict(n_uninformative=n) for n in UNINFORMATIVE_GRID],
         "random": [dict(noise_prop=prop) for prop in RANDOM_GRID],
     }
-    base = dict(class_sep=BASE_SEP, noise_prop=0.0, answer_noise=0.0)
+    base = dict(
+        class_sep=BASE_SEP, noise_prop=0.0, answer_noise=0.0,
+        n_redundant=0, n_uninformative=0,
+    )
     return [
         dict(base, sweep=sweep, seed=seed, **point)
         for seed in seeds
@@ -136,8 +157,15 @@ def build_scenarios(seeds, sweeps=DEFAULT_SWEEPS):
 
 
 def scenario_data_cfg(scn):
+    # Added features come on top of the informative ones: make_classification
+    # fills the columns that are neither informative nor redundant with
+    # random values. With none added the config (and its cache key) is the
+    # one of the runs made before these sweeps.
     cfg = dict(
         BASE_DATA_CFG,
+        n_features=BASE_DATA_CFG["n_informative"]
+        + scn["n_redundant"] + scn["n_uninformative"],
+        n_redundant=scn["n_redundant"],
         class_sep=scn["class_sep"],
         noise_prop=scn["noise_prop"],
         random_state=scn["seed"],
@@ -361,8 +389,8 @@ def build_summary(scenarios, pipe_cfg, out_dir):
     Returns `(summary, best_fits)`: the rows of `summarize_run` and those of
     `best_fit_rows`, each with the scenario columns in front. Scenarios whose
     cache file is missing are skipped (useful while a job array is still
-    filling the cache). A scenario shared by several sweeps (sep=5, no noise
-    points) contributes its rows once per sweep.
+    filling the cache). A scenario shared by several sweeps (the baseline:
+    sep=5, no noise, no added feature) contributes its rows once per sweep.
     """
     rows, fit_rows, missing = [], [], 0
     for scn in scenarios:
@@ -389,8 +417,12 @@ def build_summary(scenarios, pipe_cfg, out_dir):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument(
-        "--sweep", choices=["separation", "answer", "random", "all"], default="all",
-        help="all = separation + answer; the random-points sweep is run on request.",
+        "--sweep", nargs="+", default=["all"],
+        choices=["separation", "answer", "redundant", "uninformative", "random",
+                 "all"],
+        help="One or several sweeps. all = separation + answer + redundant + "
+        "uninformative; the random-points sweep is run on request "
+        "(`--sweep all random` adds it to the default ones).",
     )
     ap.add_argument(
         "--task-id",
@@ -423,9 +455,12 @@ def main():
     )
     args = ap.parse_args()
 
-    scenarios = build_scenarios(
-        args.seeds, DEFAULT_SWEEPS if args.sweep == "all" else (args.sweep,)
-    )
+    sweeps = []
+    for name in args.sweep:
+        for sweep in DEFAULT_SWEEPS if name == "all" else (name,):
+            if sweep not in sweeps:
+                sweeps.append(sweep)
+    scenarios = build_scenarios(args.seeds, sweeps)
     pipe_cfg = make_pipe_cfg(args)
 
     if args.list:
