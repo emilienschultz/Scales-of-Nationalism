@@ -10,15 +10,19 @@ reusing `process_dataset` for the full robustness pipeline:
   0.8 by one of the four other Likert values, drawn uniformly. Every
   respondent keeps its true class; at 0.8 the answers no longer depend on it.
   The grid is dense below 0.1 (from 0.001), where the degradation happens.
-- **redundant**: 0 to 8 redundant features (random linear combinations of
-  the informative ones) are added to the 23 informative features, at the
-  baseline separation. They repeat the class structure without adding any,
-  and they are correlated with the other items within a class. The
-  informative features are the same draw at every level (only the added
-  columns change), so the levels differ by the redundant features alone.
-- **uninformative**: 0 to 8 features drawn at random, unrelated to the
-  classes, are added the same way. They carry no class structure: each one
-  adds distance between respondents that has nothing to do with the classes.
+- **redundant**: 0 to 8 of the 23 features are replaced by redundant
+  features (random linear combinations of the remaining informative ones),
+  at the baseline separation. A redundant feature repeats the class
+  structure without adding any, and it is correlated with the other items
+  within a class.
+- **uninformative**: 0 to 21 of the 23 features are replaced by features
+  drawn at random, unrelated to the classes, at the baseline separation:
+  each replacement removes one feature that carries the class structure and
+  puts noise in its place.
+  In these two sweeps the number of features stays at 23, and the
+  informative features are a different draw at every level (the classes are
+  placed in a space of fewer dimensions): the levels are not the same data
+  with some columns changed.
 - **random** (not run by default, `--sweep random`): the proportion of points
   replaced by uniform background noise (no true class, y_true = -1) grows
   from 0 to 0.5 at the baseline separation. It was the noise sweep before the
@@ -56,7 +60,7 @@ Usage
 HPC (SLURM job array, one scenario per task — n tasks = `--list` count):
 
     #!/bin/bash
-    #SBATCH --array=0-42
+    #SBATCH --array=0-45
     #SBATCH --cpus-per-task=16
     #SBATCH --mem=8G
     export OMP_NUM_THREADS=1     # joblib workers own the parallelism
@@ -96,7 +100,7 @@ from src.tooling import INDEX_SPEC, selected_pools
 
 # Fixed data design requested for this benchmark: 4 true classes, 23
 # informative features, Likert-binned like the replic_830 app. The redundant
-# and uninformative sweeps add columns to these 23 (`scenario_data_cfg`).
+# and uninformative sweeps replace some of these 23 (`scenario_data_cfg`).
 # flip_y stays at 0 everywhere: it only relabels points, the features (and so
 # the clustering problem) are unchanged.
 BASE_DATA_CFG = dict(
@@ -119,12 +123,14 @@ SEP_GRID = [10, 7, 5.0, 4.0, 3.0, 2.5, 2.0, 1.5, 1.0, 0.75, 0.5, 0.25, 0.1]
 # real error, mostly a move to a neighbouring category); 0.5 and 0.8 (answers
 # independent of the class) are stress levels.
 ANSWER_GRID = [0.0, 0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5, 0.8]
-# Sweep 3: redundant features (linear combinations of the informative ones)
-# added to the 23 informative features, at the baseline separation.
+# Sweep 3: number of the 23 features replaced by redundant features (linear
+# combinations of the remaining informative ones), at the baseline separation.
 REDUNDANT_GRID = [0, 1, 2, 3, 4, 5, 6, 7, 8]
-# Sweep 4: features drawn at random, unrelated to the classes, added the
-# same way.
-UNINFORMATIVE_GRID = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+# Sweep 4: number of the 23 features replaced by features drawn at random,
+# unrelated to the classes. Up to 21: the 4 classes need 2 informative
+# features. On the generated data the classes stay recoverable up to about
+# 12 replaced features and are lost around 20, hence the range.
+UNINFORMATIVE_GRID = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 21]
 # Optional sweep: proportion of uniform random points at the baseline separation.
 RANDOM_GRID = [0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5]
 # Sweeps of a default run (`--sweep all`); the others are run on request.
@@ -157,14 +163,15 @@ def build_scenarios(seeds, sweeps=DEFAULT_SWEEPS):
 
 
 def scenario_data_cfg(scn):
-    # Added features come on top of the informative ones: make_classification
-    # fills the columns that are neither informative nor redundant with
-    # random values. With none added the config (and its cache key) is the
-    # one of the runs made before these sweeps.
+    # Redundant and uninformative features take the place of informative
+    # ones: the number of features is fixed (make_classification fills the
+    # columns that are neither informative nor redundant with random values).
+    # With neither, the config (and its cache key) is the one of the runs
+    # made before these sweeps.
     cfg = dict(
         BASE_DATA_CFG,
-        n_features=BASE_DATA_CFG["n_informative"]
-        + scn["n_redundant"] + scn["n_uninformative"],
+        n_informative=BASE_DATA_CFG["n_informative"]
+        - scn["n_redundant"] - scn["n_uninformative"],
         n_redundant=scn["n_redundant"],
         class_sep=scn["class_sep"],
         noise_prop=scn["noise_prop"],

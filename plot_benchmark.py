@@ -2,9 +2,9 @@
 
 Three views, each a grid of charts with one column per sweep found in the csv
 (separation, easy -> no structure; answer noise, the probability that an
-answer is replaced by another value; redundant features added to the
-informative ones; random features added to them; and, when it was run, the
-random-points sweep):
+answer is replaced by another value; features replaced by redundant ones;
+features replaced by random ones; and, when it was run, the random-points
+sweep):
 
 - `--view nmi` (default), from `best_fits.csv`: agreement with the true
   classes of the best-fits grid (for each validity index, the best fit of
@@ -117,10 +117,10 @@ SWEEPS = [
      "Probability that an answer is replaced by another value", False,
      "Answer-noise sweep (class_sep = {sep})"),
     ("redundant", "n_redundant",
-     "Redundant features added to the informative ones", False,
+     "Features replaced by redundant ones (out of 23)", False,
      "Redundant-features sweep (class_sep = {sep})"),
     ("uninformative", "n_uninformative",
-     "Random features added to the informative ones", False,
+     "Features replaced by random ones (out of 23)", False,
      "Uninformative-features sweep (class_sep = {sep})"),
     ("random", "noise_prop", "Proportion of uniform random points", False,
      "Random-points sweep (class_sep = {sep})"),

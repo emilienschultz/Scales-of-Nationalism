@@ -2,6 +2,30 @@
 
 Log of the changes made to this project, newest first. Entries are added with the `/track` skill.
 
+## 2026-12-08 18:37 — Feature sweeps replace features instead of adding them
+
+Summary: In the redundant and random-feature sweeps of the benchmark, the features now take the place of informative ones, so the data keeps 23 columns (the previous entry added them on top of the 23, which was not what was wanted). The random-feature sweep goes up to 21 replaced features instead of 8. First runs with added features showed little effect on the NMI; a check on the generated data (k-means at the true k, 5 seeds, not the pipeline) suggests the redundant sweep stays flat with replacement too, and that the classes are lost between about 12 and 20 features replaced by random ones.
+
+- `benchmark.py`: `scenario_data_cfg` lowers `n_informative` by the number of redundant and uninformative features, `n_features` staying at 23; `UNINFORMATIVE_GRID` is 0, 2, …, 20, 21 (4 classes need 2 informative features); `REDUNDANT_GRID` unchanged (0 to 8)
+- `plot_benchmark.py`: axis labels of the two sweeps ("Features replaced by … (out of 23)")
+- `CLAUDE.md`: documentation updated
+
+Impact: the runs made with added features are no longer in the grid (their cache files are unused, not deleted); the baseline, separation and answer scenarios keep their cache. 19 scenarios to run (task ids 26-33 and 35-45 of 46, `--array=0-45`), then `python plot_benchmark.py`. The informative draw now changes with the level in both sweeps, so a single seed is noisier there than in the other sweeps.
+
+Commit: `ddcef3e` (+ uncommitted changes)
+
+## 2026-12-08 18:13 — Redundant and random-feature sweeps in the benchmark
+
+Summary: The benchmark has two new default sweeps at the baseline separation: 0 to 8 redundant features (linear combinations of the informative ones) and 0 to 8 features drawn at random, unrelated to the classes. Both are added to the 23 informative features, whose draw is the same at every level (checked), so the levels differ by the added columns alone. **Neither sweep has been run yet: there is no result on their effect.**
+
+- `benchmark.py`: `redundant` and `uninformative` sweeps (`REDUNDANT_GRID`, `UNINFORMATIVE_GRID`), both in `DEFAULT_SWEEPS`; `n_features` is 23 plus the added columns; `--sweep` takes several names (`--sweep all random`)
+- `plot_benchmark.py`: one column per new sweep; csv files written before them are still read (the new columns themselves are untested, for lack of data)
+- `CLAUDE.md`: documentation updated
+
+Impact: the 25 existing scenarios keep their cache keys (nothing recomputed). The default grid goes from 25 to 43 scenarios (`--array=0-42`): 16 new runs, about 3 minutes each locally, then `python plot_benchmark.py`. With one seed a small effect cannot be told from the luck of one draw; several seeds (`--seeds 0 1 2 3 4`) are advised for these two sweeps. A `--n-seeds N` flag was discussed but not added.
+
+Commit: `ddcef3e`
+
 ## 2026-12-07 19:06 — Best fit per algorithm, answer noise, 15% HDBSCAN cap
 
 Summary: The best-fits grid now holds, for each validity index, the best fit of each algorithm (the solutions of the comparison table) instead of the four best partitions across all algorithms. HDBSCAN fits with more than 15% noise (50% before) are no longer eligible as best solutions. In the benchmark, noise is now response error (each answer replaced with a given probability by another Likert value, every respondent keeping its true class) instead of random points, and the agreement of the best fits with the true classes is exported and plotted.
