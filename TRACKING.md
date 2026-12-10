@@ -2,6 +2,21 @@
 
 Log of the changes made to this project, newest first. Entries are added with the `/track` skill.
 
+## 2026-12-10 09:12 — Unit tests of the scientific functions, likelihood-ratio test fixed
+
+Summary: The project has a pytest suite (287 tests, about 18 s) on the validity indices, the gap statistic, the selection of k, the best-solution pools, the similarity scores, the fits, the generator and the pipeline. The tests were reviewed by four independent agents that injected bugs into the code: 140 of the 146 injected bugs are now caught. The likelihood-ratio test of the notebooks (`lrt`) was wrong and is fixed; the other problems found are recorded, not fixed.
+
+- `tests/` (new, 10 test files, `helpers.py`, `conftest.py`), `pytest.ini`, `run_test.sh` (`--fast` skips the end-to-end run, about 7 s)
+- `src/model_select.py`: `lrt` computes 2 · n · (LL − LL of the first model) with the difference in number of parameters as degrees of freedom (new `n_samples` argument, read from `pred_clust` when absent); before, the statistic lacked the factor n and the difference in degrees of freedom had the wrong sign
+- `TODO.md` (new): the gap rule selects a k on data without structure (35 to 48% of the configurations on uniform data), with two options; nothing implemented
+- `CLAUDE.md`, `requirements.txt` (pytest), `.gitignore`: documentation of the tests and housekeeping
+
+Known bugs kept as expected failures in the suite: `elbow_method` reads `relative_entropy` as a decreasing criterion; StepMix 3.0.0's `sabic` penalty.
+
+Impact: the pipeline, the app and the benchmark are unchanged, nothing to re-run there. The LRT statistics and p-values in the saved outputs of the notebooks that call `lrt` predate the fix: re-run those cells before using them.
+
+Commit: `d4f7167` (+ uncommitted changes)
+
 ## 2026-12-08 18:37 — Feature sweeps replace features instead of adding them
 
 Summary: In the redundant and random-feature sweeps of the benchmark, the features now take the place of informative ones, so the data keeps 23 columns (the previous entry added them on top of the 23, which was not what was wanted). The random-feature sweep goes up to 21 replaced features instead of 8. First runs with added features showed little effect on the NMI; a check on the generated data (k-means at the true k, 5 seeds, not the pipeline) suggests the redundant sweep stays flat with replacement too, and that the classes are lost between about 12 and 20 features replaced by random ones.

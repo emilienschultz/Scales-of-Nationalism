@@ -219,11 +219,37 @@ def elbow_method(df, val_index):
     return res[res["n_clust"] == knee_locator.knee]['n_clust'].iloc[0]
 
 
-def lrt(models):
+def lrt(models, n_samples=None):
+    """Likelihood-ratio test of each latent model against the first one.
+
+    `models` has one row per fit, as returned by `do_StepMix`, the reference
+    model (the one with the fewest classes) first. For each row:
+
+    - 'LR ratio': 2 x (log-likelihood - log-likelihood of the reference);
+    - 'LR pval': its chi-square p-value, with as many degrees of freedom as
+      the model has parameters more than the reference. NaN for the reference
+      itself.
+
+    `LL` in `models` is the mean log-likelihood per respondent (StepMix's
+    `score`), so it is multiplied by the number of respondents: `n_samples`,
+    read from the stored label vectors (`pred_clust`) when not given. `df` is
+    the residual degrees of freedom (response patterns minus parameters): it
+    goes down by one for each added parameter.
+
+    Diverges from the original code, which used the mean log-likelihood as it
+    was (statistic n times too small) and `df - df[0]` (negative) as degrees
+    of freedom: its p-values were all 1 (NaN with recent scipy).
+    """
+    if n_samples is None:
+        if 'pred_clust' not in models.columns:
+            raise ValueError(
+                "n_samples is needed when `models` has no `pred_clust` column")
+        n_samples = len(models['pred_clust'].iloc[0])
+
     l2_red = (models['LL'].iloc[0] - models['LL']) / models['LL'].iloc[0]
-    lik_rat = 2 * (models['LL'] - models['LL'].iloc[0])
-    d_df = models['df'] - models['df'].iloc[0]
-    p_val = 1 - chi2.cdf(lik_rat, d_df)
+    lik_rat = 2 * n_samples * (models['LL'] - models['LL'].iloc[0])
+    d_df = models['df'].iloc[0] - models['df']
+    p_val = chi2.sf(lik_rat, d_df)
 
     results = pd.DataFrame({
         'n clust': models['n_clust'],

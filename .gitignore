@@ -22,3 +22,4 @@
 /output/
 /data/source/
 /original_code/
+.pytest_cache/

@@ -14,17 +14,27 @@ streamlit run app.py              # interactive robustness explorer
 python benchmark.py --list        # degradation benchmark (separation / answer-noise / redundant-features / random-features sweeps)
 python benchmark.py --task-id N   # one scenario (SLURM array); then plot_benchmark.py
 python plot_benchmark.py          # NMI of the best fits with the true classes (--view best|models: cluster counts / ARI)
+./run_test.sh                     # unit tests (pytest, about 20 s); --fast skips the end-to-end pipeline run (about 7 s)
+./run_test.sh -k silhouette       # other arguments go to pytest
 ```
 
-There are no tests or linter configured.
+There is no linter configured.
 
-Quick programmatic run (mirrors the notebook's "light" settings — full replication uses `max_clust=16`, `gap_iters=500`):
+## Tests
 
-```python
-from process_dataset import process_dataset
-result = process_dataset(df, max_clust=10, gap_iters=50, run_hdbscan=False)
-# result keys: 'all_models', 'candidate_models', 'gap_values', 'similarity'
-```
+`tests/` holds one file per scientific module (`pytest.ini` puts the repo root and `tests/` on the path; `tests/helpers.py` has the shared toy data and the builders of hand-made `all_models` / `candidate_models` / `gap_values` tables):
+
+- `test_validity_indices.py` — the four CVIs against values computed by hand on two small sets of points (the arithmetic is in each docstring), their direction, the undefined cases, noise exclusion in `get_metrics`.
+- `test_gap_statistic.py` — `compute_gap` formula (orientation per index, silhouette rescaling, `s`) and the null data drawn by `bootstrap_gap` (random, uniform over the range, integer categories for LCA).
+- `test_k_selection.py` — the `get_gap` rule case by case on hand-written gaps, and `select_candidates`.
+- `test_best_solutions.py` — `selected_pools` eligibility and ranking, `min_cluster_size`, `model_comparison_table`.
+- `test_partition_similarity.py` — `partition_similarity` (AMI) and `best_fits_nmi`.
+- `test_model_fit.py` — the four algorithms on data with known classes, and on small examples where the distance, centre, linkage or HDBSCAN setting changes the answer; LCA log-likelihood, information criteria, classification error.
+- `test_data_generation.py`, `test_notebook_helpers.py` — generator (Likert binning, random points, answer noise), elbow / LRT / Hopkins.
+- `test_pipeline_inputs.py` — which data each stage of `process_dataset` receives (fits replaced by recorders, fast).
+- `test_pipeline.py` (marked `slow`) — one `process_dataset` run on 3 known classes: the k selected by each k-means setting, Ward and LCA for silhouette / CH / DB, table shapes, scoring data.
+
+Conventions: one behaviour per test, the name states it, expected values are derived in the docstring. Test data must make the property visible: a test on data where every setting gives the same answer (very separated blobs, symmetric points) only shows that the code runs. A bug that is found but not fixed yet is recorded as a test marked `xfail(strict=True)` with its reason (currently: `elbow_method` reads `relative_entropy` as a decreasing criterion; StepMix 3.0.0's `sabic` penalty); the marker is removed when the bug is fixed. When a selection rule changes on purpose, update the corresponding test and its docstring together with the code.
 
 ## Architecture
 
